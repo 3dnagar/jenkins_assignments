@@ -1,0 +1,115 @@
+node {
+
+    properties([
+        parameters([
+            booleanParam(name: 'SKIP_QUALITY', defaultValue: false, description: 'Skip Code Quality (Findbugs/Checkstyle)'),
+            booleanParam(name: 'SKIP_STABILITY', defaultValue: false, description: 'Skip Code Stability (Compile/Test)'),
+            booleanParam(name: 'SKIP_COVERAGE', defaultValue: false, description: 'Skip Code Coverage (Cobertura)')
+        ])
+    ])
+
+    def SLACK_CHANNEL   = 'C0A5R8CG90B'
+    def SLACK_TOKEN     = 'slack-bot-token-new'
+    def MAIL_TO         = '3dnagar@gmail.com'
+    def APP_REPO        = 'https://github.com/opstree/spring3hibernate.git'
+
+    stage('Setup Tools') {
+        env.JAVA_HOME = tool 'jdk8'
+        env.MAVEN_HOME = tool 'mvn'
+        env.PATH = "${env.JAVA_HOME}/bin:${env.MAVEN_HOME}/bin:${env.PATH}"
+    }
+
+    try {
+        stage('Checkout') {
+            git branch: 'master', url: APP_REPO
+        }
+
+        stage('Parallel Scans') {
+            parallel(
+                'Code Stability': {
+                    if (!params.SKIP_STABILITY) {
+                        sh "mvn -B clean test"
+                    } else {
+                        echo "SKIPPED Code Stability"
+                    }
+                },
+                'Code Quality': {
+                    if (!params.SKIP_QUALITY) {
+                        sh """
+                            mkdir -p target/findbugs
+                            mvn -B \
+                                findbugs:findbugs \
+                                checkstyle:checkstyle \
+                                -Dfindbugs.failOnError=false \
+                                -Dcheckstyle.failOnViolation=false
+                        """
+                    } else {
+                        echo "SKIPPED Code Quality"
+                    }
+                },
+                'Code Coverage': {
+                    if (!params.SKIP_COVERAGE) {
+                        sh "mvn -B cobertura:cobertura"
+                    } else {
+                        echo "SKIPPED Code Coverage"
+                    }
+                }
+            )
+        }
+
+        stage('Archive Reports') {
+            junit '**/target/surefire-reports/*.xml'
+            archiveArtifacts artifacts: 'target/findbugs/*.xml', allowEmptyArchive: true
+            archiveArtifacts artifacts: 'target/site/cobertura/**/*.*', allowEmptyArchive: true
+        }
+
+        stage('Build WAR') {
+            sh 'mvn -B package -DskipTests'
+        }
+
+        stage('Approval Gate') {
+            timeout(time: 1, unit: 'HOURS') {
+                input message: "Approve deployment & publish WAR?"
+            }
+        }
+
+        stage('Publish Artifact') {
+            archiveArtifacts artifacts: 'target/*.war', fingerprint: true
+        }
+
+        // SUCCESS Notification
+        slackSend(
+            teamDomain: "demojenkinsgroup",
+            tokenCredentialId: SLACK_TOKEN,
+            channel: SLACK_CHANNEL,
+            color: "good",
+            message: "SUCCESS ✔ ${env.JOB_NAME} #${env.BUILD_NUMBER}"
+        )
+
+        emailext(
+            to: MAIL_TO,
+            subject: "Build SUCCESS ✔ ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+            body: "Build completed successfully.\nLogs: ${env.BUILD_URL}"
+        )
+
+    } catch (err) {
+
+        // FAILURE Notification
+        slackSend(
+            teamDomain: "demojenkinsgroup",
+            tokenCredentialId: SLACK_TOKEN,
+            channel: SLACK_CHANNEL,
+            color: "danger",
+            message: "FAILED ❌ ${env.JOB_NAME} #${env.BUILD_NUMBER}"
+        )
+
+        emailext(
+            to: MAIL_TO,
+            subject: "Build FAILED ❌ ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+            body: "Build failed.\nLogs: ${env.BUILD_URL}"
+        )
+
+        error "Pipeline Failed: ${err}"
+
+    }
+}
